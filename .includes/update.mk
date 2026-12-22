@@ -1,13 +1,17 @@
 #-*- mode: makefile; -*-
 
-INCLUDES_DIR = .includes/
-BOOTSTRAPPER_DIST_DIR = $(shell perl -MFile::ShareDir=dist_dir -e 'print dist_dir("CPAN-Maker-Bootstrapper");')
-
 MANAGED_SOURCE_FILES = \
    Makefile.txt \
    builder \
    builder.env \
    gitignore
+
+BOOTSTRAPPER_DIST_DIR = $(shell perl -MFile::ShareDir=dist_dir -e 'print dist_dir("CPAN-Maker-Bootstrapper");')
+
+MANAGED_MK_FILES := $(notdir $(wildcard $(BOOTSTRAPPER_DIST_DIR)/*.mk))
+
+INCLUDES_DIR = .includes/
+INCLUDES_FILES = $(addprefix $(INCLUDES_DIR),$(MANAGED_MK_FILES))
 
 MANIFEST: $(INCLUDES_FILES) $(MANAGED_SOURCE_FILES)
 	$(NO_ECHO)printf "%s\n" $(MANAGED_MK_FILES) $(MANAGED_SOURCE_FILES) | sort > $@

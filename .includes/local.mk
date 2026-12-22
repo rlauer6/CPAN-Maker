@@ -8,7 +8,7 @@
 #        - MP_AP_DESTDIR=/home/rlauer/modperl-stage
 #      use_install_command: true
 
-CPM_CONFIG ?= cpm-config.yaml
+CPM_CONFIG ?= cpm-config.json
 CPM_CONFIG_ARGS = $(if $(wildcard $(CPM_CONFIG)),--experimental-config $(CPM_CONFIG))
 
 local: local/.installed

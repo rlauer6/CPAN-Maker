@@ -25,6 +25,14 @@ NO_COLOR ?=
 
 BOOTSTRAP_BUILD := $(if $(wildcard build-config.mk),,1)
 
+BOOTSTRAPPER_DIST_DIR = $(shell perl -MFile::ShareDir=dist_dir -e 'print dist_dir("CPAN-Maker-Bootstrapper");')
+
+MANAGED_MK_FILES := $(notdir $(wildcard $(BOOTSTRAPPER_DIST_DIR)/*.mk))
+
+INCLUDES_DIR = .includes/
+INCLUDES_FILES = $(addprefix $(INCLUDES_DIR),$(MANAGED_MK_FILES))
+
+
 config.mk:
 	$(NO_ECHO)touch $@
 
@@ -43,6 +51,8 @@ DARKPAN_URL      ?=
 export DARKPAN_URL
 
 LOG_LEVEL ?= info
+
+MODULINO_ENABLED ?= 1
 
 TARBALL_ORDER_ONLY_PREREQS ?=
 
@@ -74,20 +84,22 @@ endef
 
 $(eval $(call find-files,PERL_MODULES,lib,*.pm.in))
 
-ifeq ($(strip $(PERL_MODULES)),)
-ifneq ($(strip $(MODULE_PATH)),)
-PERL_MODULES := $(MODULE_PATH)
-endif
-endif
+# The primary module and unit test may not exist on the first build.
+PERL_MODULES := $(sort $(PERL_MODULES) $(MODULE_PATH))
 
 $(eval $(call find-files,BIN_FILES,bin,*.in))
 $(eval $(call find-files,TESTS,t,*.t,*.p[ml]))
 $(eval $(call find-files,SOURCE_FILES,lib bin,*.p[ml].in))
 
+SOURCE_FILES := $(sort $(SOURCE_FILES) $(PERL_MODULES))
+TESTS := $(sort $(TESTS) $(UNIT_TEST_NAME))
+
 SOURCE_FILES_IN := $(addsuffix .in,$(SOURCE_FILES))
 
 RENDERED_SOURCE_FILES := $(addsuffix .rendered,$(PERL_MODULES))
-.SECONDARY: $(RENDERED_MODULES)
+ifneq ($(strip $(RENDERED_SOURCE_FILES)),)
+.SECONDARY: $(RENDERED_SOURCE_FILES)
+endif
 
 POD_MODULES = $(PERL_MODULES:.pm=.pod)
 
@@ -111,25 +123,6 @@ ifeq ($(POD),extract)
 DEPS += $(POD_MODULES)
 endif
 
-MANAGED_MK_FILES = \
-    add-plugin.mk \
-    build-init.mk \
-    bash-completion.mk \
-    bootstrap.mk \
-    builder.mk \
-    git.mk \
-    help.mk \
-    local.mk \
-    modulino.mk \
-    perl.mk \
-    test.mk \
-    update.mk \
-    upgrade.mk \
-    version.mk
-
-INCLUDES_DIR = .includes/
-
-INCLUDES_FILES = $(addprefix $(INCLUDES_DIR),$(MANAGED_MK_FILES))
 ifeq ($(BOOTSTRAP_BUILD),)
 # config.mk should remain first
 -include \
@@ -177,10 +170,14 @@ quick: ## turns off scanning, perltidy, perlcritic, pod checking
 real-quick: ## turns off scanning, perltidy, perlcritic, pod checking, syntax checking
 	$(NO_ECHO)$(MAKE) SCAN=off LINT=off PODCHECKER= SYNTAX_CHECKING=off
 
-
 cpanfile.runtime: requires
-	$(NO_ECHO)$(CPAN_MAKER) create-cpanfile \
-	  --dependency-type requires $< -o $@
+	$(NO_ECHO)tmp="$$(mktemp)"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	$(CPAN_MAKER) create-cpanfile \
+	  --dependency-type requires $< -o "$$tmp"; \
+	if [[ ! -e "$@" ]] || ! cmp -s "$$tmp" "$@"; then \
+	  mv "$$tmp" "$@"; \
+	fi
 
 cpanfile.requires: requires test-requires
 	$(NO_ECHO)$(CPAN_MAKER) create-cpanfile --dependency-type requires $+ -o $@;
@@ -248,28 +245,28 @@ $(UNIT_TEST_NAME): | test.t.tmpl
 	$(BOOTSTRAPPER) resolve-vars test.t.tmpl $(TEMPLATE_VARS) > $@
 
 ifeq ($(wildcard README.md.in),)
-# If README.md.in does NOT exist, use POD2MARKDOWN on the module
+# Generate README.md from the primary module's POD
 README.md: $(MODULE_PATH)
-	$(NO_ECHO)if [[ -z "$(MD_UTILS)" ]] || [[ -z "$(POD2MARKDOWN)" ]]; then \
-	  echo "WARNING: install Markdown::Render and Pod::Markdown to generate .md files from pod"; \
-	else  \
-	  tmpfile=$$(mktemp); \
-	  trap 'rm -f $$tmpfile' EXIT; \
-	  echo "@TOC@" > $$tmpfile; \
-	  $(POD2MARKDOWN) $< >> $$tmpfile; \
-	  $(MD_UTILS) $$tmpfile > $@ || true; \
+	$(NO_ECHO)if [[ -z "$(MD_UTILS)" ]] || \
+	  ! $(PERL) -MMarkdown::Render=2.1.2 -MPod::Markdown -e 1 2>/dev/null; then \
+	  echo "WARNING: install Markdown::Render >= 2.1.2 and Pod::Markdown"; \
+	else \
+	  set -o pipefail; \
+	  { echo "@TOC@"; $(MD_UTILS) --pod $<; } | $(MD_UTILS) > $@; \
 	fi
 else
-# If README.md.in DOES exist, use MD_UTILS on the template
+# Generate README.md from a Markdown template
 README.md: README.md.in
-	$(NO_ECHO)if [[ -z "$(MD_UTILS)" ]]; then \
+	$(NO_ECHO)readme="$$(mktemp)"; trap 'rm -f $$readme' EXIT; \
+	if [[ -z "$(MD_UTILS)" ]]; then \
 	  echo "WARNING: install Markdown::Render to generate .md files"; \
-	  cp $< $@; \
+	  cp $< $$readme; \
 	else \
-	  $(MD_UTILS) $< > $@; \
-	fi
+	  $(MD_UTILS) $< > $$readme; \
+	fi; \
+	version="$(VERSION)"; \
+	sed -e "s/[@]PACKAGE_VERSION[@]/$$version/g" $$readme > $@
 endif
-
 
 ifneq ($(scan_on),)
 requires.raw recommends.raw suggests.raw &: $(SOURCE_FILES_IN) ## single scan producing all three library dependency tiers
@@ -291,7 +288,7 @@ requires.raw recommends.raw suggests.raw &: $(SOURCE_FILES_IN) ## single scan pr
 	  fi; \
 	done
 
-provides: $(addsuffix .in,$(PERL_MODULES))
+provides: buildspec.yml $(addsuffix .in,$(PERL_MODULES))
 	$(NO_ECHO)tmp="$$(mktemp)"; \
 	trap 'rm -f "$$tmp"' EXIT; \
 	$(BOOTSTRAPPER) provides > "$$tmp"; \
@@ -394,7 +391,7 @@ buildspec.yml.tmpl:
 buildspec.yml: | buildspec.yml.tmpl
 	$(call gen-vars-file,buildspec.yml.tmpl.vars)
 	$(NO_ECHO)buildspec=$$(mktemp); \
-	trap 'rm -f buildspec.yml.tmpl.vars' EXIT; \
+	trap 'rm -f buildspec.yml.tmpl.vars $$buildspec' EXIT; \
 	specfile="$(PROJECT_NAME)"; \
 	specfile="$${specfile,,}.yml"; \
 	if [[ -e "$$specfile" ]]; then \
@@ -437,7 +434,9 @@ CLEANFILES += \
 clean-local::
 
 clean: clean-local ## removes temporary build artifacts
-	$(NO_ECHO)rm -f $(CLEANFILES)
+	$(NO_ECHO)rm -f $(CLEANFILES); \
+	find lib -name '*.pm' -delete
+
 
 .PHONY: basedir
 basedir:
@@ -484,4 +483,34 @@ extra-files.mk: extra-files
 ifeq ($(BOOTSTRAP_BUILD),)
 -include extra-files.mk
 endif
+
+########################################################################
+# make install
+########################################################################
+.PHONY: install
+install: $(TARBALL) ## install the tarball to your $(HOME)/lib/perl5 directory
+	$(NO_ECHO)if [[ -n "$(CPM)" ]]; then \
+	  $(CPM) install \
+	    -L $(HOME) \
+	    --resolver 02packages,https://cpan.openbedrock.net/orepan2 \
+	    --verbose \
+	    --show-build-log-on-failure $<; \
+	elif [[ -n "$(CARTON)" ]]; then \
+	  test -n "$(SKIP_TESTS)" && skip_tests='-n'; \
+	  PERL_CPANM_OPT='' cpanm $$skip_tests -v -l $(HOME) $<; \
+	fi
+
+########################################################################
+# make archive
+########################################################################
+.PHONY: archive $(PROJECT_NAME)-$(VERSION)-archive.tar.gz
+archive: $(PROJECT_NAME)-$(VERSION)-archive.tar.gz ## create a git archive of the currently stage and tracked files
+
+$(PROJECT_NAME)-$(VERSION)-archive.tar.gz:
+	$(NO_ECHO)git archive \
+	  --format=tar.gz \
+	  --prefix=$(PROJECT_NAME)/ \
+	  -o $@ $$(stash=$$(git stash create); \
+	echo $${stash:-HEAD}); \
+	ls -arlt $@
 

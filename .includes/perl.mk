@@ -3,11 +3,13 @@
 PERL_BIN_FILES = $(patsubst %.pl.in,%.pl,$(filter %.pl.in,$(BIN_FILES:%=%.in)))
 
 PERLINCLUDE ?= -I lib -I local/lib/perl5
+SYNTAX_CHECKING ?= on
 
 lint_off  := $(filter off,$(call lc,$(LINT)))
 syntax_on := $(filter-out off,$(call lc,$(SYNTAX_CHECKING)))
 tidy_on   := $(if $(lint_off),,$(PERLTIDY))
 critic_on := $(if $(lint_off),,$(PERLCRITIC))
+scan_on   = $(filter on,$(shell echo $(SCAN) | tr '[:upper:]' '[:lower:]'))
 
 PERLWC_SKIP ?=
 
@@ -205,8 +207,13 @@ test-resolver: render-files
 # convenience targets
 # ------------------------------------------------------------------
 
-.PHONY: tidy critic lint
+TIDY_LIST ?= $(shell find lib bin -name '*.p[lm].in' -print)
 
+.PHONY: tidy-changed
+tidy-changed: ## tidy modified Perl source files
+	$(NO_ECHO)$(MAKE) tidy TIDY_LIST="$$(git status --short | awk '/\.pm\.in$$/ {print $$2}' | paste -sd ' ' -)"
+
+.PHONY: tidy critic lint
 tidy: ## run perltidy on all source files
 	$(NO_ECHO)if [[ -z "$(PERLTIDY)" ]]; then \
 	  echo "ERROR: perltidy not found - install with: cpanm Perl::Tidy"; \
@@ -220,11 +227,14 @@ tidy: ## run perltidy on all source files
 	  echo "WARNING: PERLTIDYRC not set - using perltidy defaults"; \
 	fi; \
 	$(MAKE) check-syntax SYNTAX_CHECKING=on LINT=off; \
-	FILE_LIST=$$(find lib bin -name '*.p[lm].in'); \
-	for f in $$FILE_LIST; do \
+	for f in $(TIDY_LIST); do \
 	  echo "tidying: $$f"; \
 	  $(PERLTIDY) $(if $(PERLTIDYRC),--profile="$(PERLTIDYRC)") "$$f"; \
-	  mv "$$f.tdy" "$$f"; \
+	  if ! cmp -s "$$f.tdy" "$$f"; then \
+	    mv "$$f.tdy" "$$f"; \
+	  else \
+	    rm -f "$$f.tdy"; \
+	  fi; \
 	done
 
 critic: ## run perlcritic on all source files
@@ -257,8 +267,6 @@ critic: ## run perlcritic on all source files
 lint: ## run all linting tools (tidy + critic)
 	$(NO_ECHO)$(MAKE) tidy critic
 
-ifneq ($(syntax_on),)
-
 include deps.mk
 
 # deps.mk depends on SOURCE (.pm.in), not the built .pm targets.
@@ -272,8 +280,6 @@ deps.mk: $(SOURCE_FILES_IN)
 	$(NO_ECHO)$(BOOTSTRAPPER) create-deps > $@.tmp \
 	  && mv $@.tmp $@ \
 	  || { rm -f $@.tmp; false; }
-
-endif
 
 # custom make rules
 #
